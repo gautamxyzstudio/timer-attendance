@@ -4,6 +4,8 @@ const {
   ipcMain,
   powerMonitor,
   screen,
+  desktopCapturer,
+  systemPreferences,
 } = require("electron");
 
 const path = require("path");
@@ -77,6 +79,148 @@ let POPUP1_TIMER = null;
 let RANDOM_IDLE_TRIGGER = null;
 let LAST_IDLE = 0;
 
+/* ================= ACTIVITY SNAPSHOTS ================= */
+// Every 2.5 min slot → one screenshot + webcam photo at a random moment
+// inside that slot. Only while a task timer is running.
+
+const SNAPSHOT_SLOT_MS = 150_000; // 2.5 min
+const SNAPSHOT_MIN_OFFSET = 10_000; // not in the first 10s of a slot
+const SNAPSHOT_MAX_OFFSET = 140_000; // not in the last 10s of a slot
+const SNAPSHOT_MAX_WIDTH = 1920; // per screen
+
+let captureWindow = null;
+let captureReady = null;
+let SNAPSHOT_BUSY = false;
+let SNAPSHOT_TIMER = null;
+let SNAPSHOT_SLOT_TIMER = null;
+const pendingCaptures = new Map();
+
+function ensureCaptureWindow() {
+  if (captureWindow && !captureWindow.isDestroyed()) return captureReady;
+
+  captureWindow = new BrowserWindow({
+    show: false,
+    width: 200,
+    height: 200,
+    skipTaskbar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "capture-preload.cjs"),
+      contextIsolation: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  captureReady = new Promise((resolve) => {
+    captureWindow.webContents.once("did-finish-load", resolve);
+  });
+  captureWindow.loadFile(path.join(__dirname, "capture.html"));
+
+  captureWindow.on("closed", () => {
+    captureWindow = null;
+    captureReady = null;
+  });
+
+  return captureReady;
+}
+
+ipcMain.on("capture-result", (_e, payload) => {
+  const done = pendingCaptures.get(payload?.id);
+  if (done) {
+    pendingCaptures.delete(payload.id);
+    done(payload);
+  }
+});
+
+async function grabScreens() {
+  const displays = screen.getAllDisplays();
+  let maxW = 0;
+  let maxH = 0;
+  for (const d of displays) {
+    maxW = Math.max(maxW, Math.round(d.size.width * (d.scaleFactor || 1)));
+    maxH = Math.max(maxH, Math.round(d.size.height * (d.scaleFactor || 1)));
+  }
+  const ratio = Math.min(1, SNAPSHOT_MAX_WIDTH / (maxW || SNAPSHOT_MAX_WIDTH));
+  const sources = await desktopCapturer.getSources({
+    types: ["screen"],
+    thumbnailSize: {
+      width: Math.round((maxW || 1920) * ratio),
+      height: Math.round((maxH || 1080) * ratio),
+    },
+  });
+
+  return sources
+    .filter((s) => s.thumbnail && !s.thumbnail.isEmpty())
+    .map(
+      (s) =>
+        "data:image/jpeg;base64," + s.thumbnail.toJPEG(70).toString("base64"),
+    );
+}
+
+async function takeSnapshot() {
+  if (!TASK_RUNNING || POPUP_OPEN || idleCounterWindow || SNAPSHOT_BUSY) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  SNAPSHOT_BUSY = true;
+  const capturedAt = new Date().toISOString();
+
+  try {
+    let screens = [];
+    try {
+      screens = await grabScreens();
+    } catch (err) {
+      log.warn("[snapshot] screen capture failed:", err?.message);
+    }
+
+    await ensureCaptureWindow();
+
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const result = await new Promise((resolve) => {
+      const timeout = setTimeout(() => {
+        pendingCaptures.delete(id);
+        resolve({ screenshot: screens[0] || null, webcam: null, webcamError: "timeout" });
+      }, 20_000);
+      pendingCaptures.set(id, (payload) => {
+        clearTimeout(timeout);
+        resolve(payload);
+      });
+      captureWindow.webContents.send("capture-request", { id, screens });
+    });
+
+    // task may have stopped while we were capturing
+    if (!TASK_RUNNING) return;
+    if (!result.screenshot && !result.webcam) return;
+
+    sendToRenderer("snapshot-ready", {
+      capturedAt,
+      screenshot: result.screenshot,
+      webcam: result.webcam,
+      webcamError: result.webcamError || null,
+    });
+  } catch (err) {
+    log.warn("[snapshot] failed:", err?.message);
+  } finally {
+    SNAPSHOT_BUSY = false;
+  }
+}
+
+function startSnapshotSlot() {
+  const offset =
+    SNAPSHOT_MIN_OFFSET +
+    Math.floor(Math.random() * (SNAPSHOT_MAX_OFFSET - SNAPSHOT_MIN_OFFSET));
+
+  clearTimeout(SNAPSHOT_TIMER);
+  SNAPSHOT_TIMER = setTimeout(takeSnapshot, offset);
+
+  clearTimeout(SNAPSHOT_SLOT_TIMER);
+  SNAPSHOT_SLOT_TIMER = setTimeout(startSnapshotSlot, SNAPSHOT_SLOT_MS);
+}
+
+function stopSnapshots() {
+  clearTimeout(SNAPSHOT_TIMER);
+  clearTimeout(SNAPSHOT_SLOT_TIMER);
+  if (captureWindow && !captureWindow.isDestroyed()) captureWindow.destroy();
+}
+
 // 🔴 used only for restart / shutdown (non-breaking)
 function stopTasksOnExit(reason) {
   if (!TASK_RUNNING) return;
@@ -113,7 +257,7 @@ function createMainWindow() {
   mainWindow.setMaximumSize(790, 530);
 
   if (isDev) {
-    mainWindow.loadURL("http://localhost:5173");
+    mainWindow.loadURL("http://localhost:5178");
     mainWindow.webContents.openDevTools({ mode: "detach" });
   } else {
     mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
@@ -132,6 +276,11 @@ function createMainWindow() {
       mainWindow.destroy();
       app.quit();
     }, 1200);
+  });
+
+  // hidden capture window must not keep the app alive
+  mainWindow.on("closed", () => {
+    stopSnapshots();
   });
 }
 
@@ -343,6 +492,16 @@ autoUpdater.on("error", (err) => {
 app.whenReady().then(() => {
   createMainWindow();
 
+  // 📸 macOS: ask camera permission once (screen permission is asked by the OS on first capture)
+  if (process.platform === "darwin") {
+    try {
+      systemPreferences.askForMediaAccess("camera").catch(() => {});
+    } catch {}
+  }
+
+  // 📸 random screenshot + webcam every 2.5 min (only while a task is running)
+  startSnapshotSlot();
+
   // 🔒 LOCK / LOGOUT → HARD STOP ONLY (NO POPUPS)
   powerMonitor.on("lock-screen", () => {
     if (!TASK_RUNNING) return;
@@ -405,6 +564,7 @@ app.on("session-end", () => {
 });
 
 app.on("before-quit", () => {
+  stopSnapshots();
   stopTasksOnExit("before-quit");
 });
 

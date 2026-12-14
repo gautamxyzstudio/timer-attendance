@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import api from "./api";
 import Sidebar from "./Sidebar";
+import ScreenshotsPanel from "./ScreenshotsPanel";
 import {
   logout,
   getUser,
@@ -283,6 +284,7 @@ const normalizeWorkLogItem = (item) => {
 export default function AttendanceApp({ onLogout }) {
   const [logsByTab, setLogsByTab] = useState({});
   const [activeTab, setActiveTab] = useState("in-progress");
+  const [showScreenshots, setShowScreenshots] = useState(false);
   const [runningTaskState, setRunningTaskState] = useState(null);
   const [, forceTick] = useState(0);
   const [cachedUser, setCachedUser] = useState(() => getUserFromCache());
@@ -691,6 +693,36 @@ export default function AttendanceApp({ onLogout }) {
     console.log("📤 Sending TASK_RUNNING to Electron:", isRunning);
     window.electronAPI.setTaskRunning(isRunning);
   }, [runningTask]);
+
+  /* ===== ACTIVITY SNAPSHOTS (screen + webcam every ~2.5 min) ===== */
+  useEffect(() => {
+    if (!window.electronAPI?.onSnapshotReady) return;
+
+    const toBlob = async (dataUrl) =>
+      dataUrl ? (await fetch(dataUrl)).blob() : null;
+
+    window.electronAPI.onSnapshotReady(async (payload) => {
+      try {
+        const task = runningTaskRef.current;
+        const form = new FormData();
+        const screenBlob = await toBlob(payload.screenshot);
+        const camBlob = await toBlob(payload.webcam);
+        if (screenBlob) form.append("screenshot", screenBlob, "screen.jpg");
+        if (camBlob) form.append("webcam", camBlob, "webcam.jpg");
+        form.append("capturedAt", payload.capturedAt);
+        form.append("taskTitle", task?.title || task?.task_title || "");
+        form.append("workLogId", String(task?.id || workLogsRef.current?.[0]?.id || ""));
+        if (payload.webcamError) form.append("webcamError", payload.webcamError);
+        form.append("device", navigator.platform || "");
+
+        await api.post("/work-snapshots/capture", form);
+      } catch (err) {
+        console.warn("Snapshot upload failed:", err?.message || err);
+      }
+    });
+
+    return () => window.electronAPI?.removeSnapshotReady?.();
+  }, []);
 
   /* ===== FORCE STOP TASKS FROM ELECTRON ===== */
   useEffect(() => {
@@ -1177,14 +1209,17 @@ export default function AttendanceApp({ onLogout }) {
   };
 
   const displayUser = cachedUser || getUser() || {};
+  const isManagement =
+    String(getUser()?.user_type || cachedUser?.user_type || "").toLowerCase() ===
+    "management";
 
   return (
     <div className="min-h-screen flex items-start justify-center bg-[#f3f3f3]">
-      <div style={{ width: "100%", height: 490 }}>
+      <div style={{ width: "100%", height: 490 }} className="tt-fade-in">
         <div className=" h-full p-4 flex flex-col space-y-3">
           {/* ===== BLACK BAR ===== */}
           <div
-            className="bg-[#3E3A36] rounded-2xl px-6 flex items-center justify-between text-white"
+            className="bg-[#3E3A36] rounded-2xl px-6 flex items-center justify-between text-white tt-fade-up"
             style={{width:"100%", height: 60 }}
           >
             <div>
@@ -1204,7 +1239,7 @@ export default function AttendanceApp({ onLogout }) {
               {runningTask && (
                 <button
                   onClick={stopTask}
-                  className="w-8 h-8 rounded-full bg-[#FF7300] flex items-center justify-center cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-[#FF7300] flex items-center justify-center cursor-pointer transition-transform hover:scale-110 active:scale-95"
                   title="Pause task"
                 >
                   ❚❚
@@ -1214,7 +1249,7 @@ export default function AttendanceApp({ onLogout }) {
           </div>
 
           {/* ===== USER STRIP ===== */}
-          <div className="bg-white rounded-xl px-4 py-3 flex justify-between items-center shadow-sm">
+          <div className="bg-white rounded-xl px-4 py-3 flex justify-between items-center shadow-sm tt-fade-up">
             <div className="flex items-center gap-3">
               {/* PROFILE PHOTO */}
               <div className="w-9 h-9 rounded-full overflow-hidden bg-gray-300 flex items-center justify-center">
@@ -1267,8 +1302,13 @@ export default function AttendanceApp({ onLogout }) {
           {/* ===== SIDEBAR + CONTENT ===== */}
           <div className="flex gap-4 flex-1 overflow-hidden">
             <Sidebar
-              activeFilter={activeTab}
-              setActiveFilter={setActiveTab}
+              activeFilter={showScreenshots ? "screenshots" : activeTab}
+              setActiveFilter={(f) => {
+                setShowScreenshots(false);
+                setActiveTab(f);
+              }}
+              isManagement={isManagement}
+              onOpenScreenshots={() => setShowScreenshots(true)}
             />
 
             {/* RIGHT SIDE */}
@@ -1278,7 +1318,9 @@ export default function AttendanceApp({ onLogout }) {
             >
               {/* TABLE CONTAINER */}
               <div className="overflow-auto py-1 no-scrollbar flex-1">
-                {!isCheckedIn ? (
+                {showScreenshots && isManagement ? (
+                  <ScreenshotsPanel />
+                ) : !isCheckedIn ? (
                   <div className="flex flex-col items-center justify-center h-full text-center py-10">
                     <div className="text-lg font-semibold text-[#FF7300]">
                       You have not checked in today
@@ -1406,11 +1448,11 @@ export default function AttendanceApp({ onLogout }) {
                       </tr>
                     </thead>
 
-                    <tbody className="text-sm">
+                    <tbody className="text-sm tt-stagger">
                       {visibleTasks.map((task) => (
                         <tr
                           key={`${task.id}-${task.title}`}
-                          className="border-b"
+                          className="border-b transition-colors hover:bg-gray-50"
                         >
                           <td
                           title={task.title}
@@ -1451,7 +1493,7 @@ export default function AttendanceApp({ onLogout }) {
                               {task.is_running ? (
                                 <button
                                   onClick={stopTask}
-                                  className="w-6 h-6 rounded-full bg-[#FF7300] text-white flex items-center justify-center mx-auto cursor-pointer"
+                                  className="w-6 h-6 rounded-full bg-[#FF7300] text-white flex items-center justify-center mx-auto cursor-pointer transition-transform hover:scale-110 active:scale-95"
                                   title="Pause task"
                                 >
                                   ❚❚
@@ -1465,7 +1507,7 @@ export default function AttendanceApp({ onLogout }) {
                                   className={`w-6 h-6 text-gray-50 bg-[#797571] rounded-full flex items-center justify-center mx-auto ${
                                     isLunchBreak() || isAttendancePaused
                                       ? "opacity-40 cursor-not-allowed"
-                                      : "hover:bg-[#FF7300] transition cursor-pointer"
+                                      : "hover:bg-[#FF7300] hover:scale-110 active:scale-95 transition-transform cursor-pointer"
                                   }`}
                                   title="Start task"
                                 >

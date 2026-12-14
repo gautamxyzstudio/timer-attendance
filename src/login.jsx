@@ -17,7 +17,7 @@ export default function Login({ onLogin }) {
     if (loading) return;
 
     if (!email.trim() || !password.trim()) {
-      setToast("Please enter both email and password");
+      setToast("Please enter both Employee ID and password");
       setTimeout(() => setToast(""), 4000);
       return;
     }
@@ -31,7 +31,7 @@ export default function Login({ onLogin }) {
     } catch (err) {
       const message =
         err?.response?.data?.error?.message ??
-        "Invalid email or password";
+        "Invalid Employee ID or password";
 
       setError(message); // optional (can remove later)
       setToast(message); // ✅ show toast
@@ -48,7 +48,7 @@ export default function Login({ onLogin }) {
     <div className="w-screen h-screen bg-gray-300 flex items-center justify-center">
       {toast && (
         <div className="fixed top-6 right-6 z-50">
-          <div className="relative flex gap-3 bg-white rounded-xl shadow-[0_8px_30px_rgba(0,0,0,0.12)] border border-red-200 px-4 py-3 min-w-[320px]">
+          <div className="relative flex gap-3 bg-white rounded-xl shadow-[0_8px_30px_rgba(0,0,0,0.12)] border border-red-200 px-4 py-3 min-w-[320px] tt-toast-in">
             {/* Accent bar */}
             <div className="absolute left-0 top-0 h-full w-1.5 bg-red-500 rounded-l-xl" />
 
@@ -79,7 +79,7 @@ export default function Login({ onLogin }) {
         className="flex items-center justify-center "
       >
         <div
-          className="bg-white rounded-md shadow-[0_4px_12px_rgba(0,0,0,0.12)] box-border"
+          className="bg-white rounded-md shadow-[0_4px_12px_rgba(0,0,0,0.12)] box-border tt-card-in"
           style={{ width: "372px", height: "352px", padding: "24px 28px" }}
         >
           {/* Logo */}
@@ -95,12 +95,14 @@ export default function Login({ onLogin }) {
             Log in to your account
           </p>
 
-          {/* Email */}
+          {/* Employee ID */}
           <div className="mb-5">
             <input
-              type="email"
-              placeholder="Enter your email"
-              className="w-full h-10 px-4 border border-[#D6D4D2] rounded-xl bg-[#F7F7F6] text-sm outline-none disabled:opacity-60"
+              type="text"
+              autoCapitalize="characters"
+              autoComplete="username"
+              placeholder="Enter your Employee ID"
+              className="w-full h-10 px-4 border border-[#D6D4D2] rounded-xl bg-[#F7F7F6] text-sm outline-none transition focus:border-[#E47A0E] focus:ring-2 focus:ring-[#E47A0E]/20 disabled:opacity-60"
               value={email}
               disabled={loading}
               onChange={(e) => setEmail(e.target.value)}
@@ -114,7 +116,7 @@ export default function Login({ onLogin }) {
               <input
                 type={showPassword ? "text" : "password"}
                 placeholder="Password"
-                className="w-full h-10 px-4 pr-10 border border-[#D6D4D2] rounded-xl bg-[#F7F7F6] text-sm outline-none disabled:opacity-60"
+                className="w-full h-10 px-4 pr-10 border border-[#D6D4D2] rounded-xl bg-[#F7F7F6] text-sm outline-none transition focus:border-[#E47A0E] focus:ring-2 focus:ring-[#E47A0E]/20 disabled:opacity-60"
                 value={password}
                 disabled={loading}
                 onChange={(e) => setPassword(e.target.value)}
@@ -199,7 +201,7 @@ export default function Login({ onLogin }) {
             <button
               onClick={handleLogin}
               disabled={loading}
-              className="w-80 h-10 bg-[#E47A0E] text-white text-sm font-medium rounded-xl hover:bg-[#d96f0c] transition flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+              className="w-80 h-10 bg-[#E47A0E] text-white text-sm font-medium rounded-xl hover:bg-[#d96f0c] hover:shadow-lg active:scale-[0.98] transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
               {loading ? (
                 <>

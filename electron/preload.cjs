@@ -43,6 +43,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.removeAllListeners("resume-tasks");
   },
 
+  /* ================= ACTIVITY SNAPSHOTS ================= */
+  onSnapshotReady: (cb) => {
+    ipcRenderer.removeAllListeners("snapshot-ready");
+    ipcRenderer.on("snapshot-ready", (_event, payload) => cb(payload));
+  },
+
+  removeSnapshotReady: () => {
+    ipcRenderer.removeAllListeners("snapshot-ready");
+  },
+
   /* ================= AUTO UPDATE ================= */
 
   onUpdaterStatus: (cb) => {

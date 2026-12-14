@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'" />
+  <title>capture</title>
+</head>
+<body>
+<video id="v" autoplay muted playsinline style="display:none"></video>
+<canvas id="c" style="display:none"></canvas>
+<script>
+  // Hidden helper window: stitches screen images and grabs one webcam frame.
+  const MAX_SCREEN_W = 2400;
+
+  const loadImg = (src) =>
+    new Promise((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = rej;
+      i.src = src;
+    });
+
+  async function stitchScreens(dataUrls) {
+    if (!dataUrls || !dataUrls.length) return null;
+    if (dataUrls.length === 1) return dataUrls[0];
+    const imgs = await Promise.all(dataUrls.map(loadImg));
+    const totalW = imgs.reduce((s, i) => s + i.width, 0);
+    const maxH = Math.max(...imgs.map((i) => i.height));
+    const scale = Math.min(1, MAX_SCREEN_W / totalW);
+    const c = document.getElementById("c");
+    c.width = Math.round(totalW * scale);
+    c.height = Math.round(maxH * scale);
+    const g = c.getContext("2d");
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, c.width, c.height);
+    let x = 0;
+    for (const i of imgs) {
+      g.drawImage(i, x, 0, i.width * scale, i.height * scale);
+      x += i.width * scale;
+    }
+    return c.toDataURL("image/jpeg", 0.7);
+  }
+
+  async function grabWebcam() {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      const v = document.getElementById("v");
+      v.srcObject = stream;
+      await v.play();
+      // let the camera adjust exposure for a moment
+      await new Promise((r) => setTimeout(r, 900));
+      const c = document.createElement("canvas");
+      c.width = v.videoWidth || 640;
+      c.height = v.videoHeight || 480;
+      c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+      return { image: c.toDataURL("image/jpeg", 0.75), error: null };
+    } catch (e) {
+      return { image: null, error: (e && (e.name || e.message)) || "webcam-failed" };
+    } finally {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      const v = document.getElementById("v");
+      if (v) v.srcObject = null;
+    }
+  }
+
+  window.captureAPI.onCaptureRequest(async ({ id, screens }) => {
+    let screenshot = null;
+    try {
+      screenshot = await stitchScreens(screens);
+    } catch (e) {
+      screenshot = screens && screens[0] ? screens[0] : null;
+    }
+    const cam = await grabWebcam();
+    window.captureAPI.sendCaptureResult({
+      id,
+      screenshot,
+      webcam: cam.image,
+      webcamError: cam.error,
+    });
+  });
+</script>
+</body>
+</html>

@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 
-export default function Sidebar({ activeFilter, setActiveFilter }) {
+export default function Sidebar({
+  activeFilter,
+  setActiveFilter,
+  isManagement = false,
+  onOpenScreenshots,
+}) {
   const [showSettings, setShowSettings] = useState(false);
   const [updateStatus, setUpdateStatus] = useState("Click 'Check for Updates'");
   const [updateReady, setUpdateReady] = useState(false);
@@ -143,6 +148,23 @@ export default function Sidebar({ activeFilter, setActiveFilter }) {
         >
           Blocked
         </button>
+
+        {/* SCREENSHOTS (Management only) */}
+        {isManagement && (
+          <>
+            <div className="w-full h-px bg-gray-200 my-1" />
+            <button
+              onClick={onOpenScreenshots}
+              className={`w-full text-center px-2 py-2 rounded-lg text-xs font-semibold mt-1 transition cursor-pointer ${
+                activeFilter === "screenshots"
+                  ? "bg-slate-800 text-white"
+                  : "text-gray-700 hover:bg-gray-100"
+              }`}
+            >
+              Screenshots
+            </button>
+          </>
+        )}
 
         {/* ================= SETTINGS FOOTER ================= */}
         <div className="mt-auto pt-4 flex justify-center" ref={wrapperRef}>
