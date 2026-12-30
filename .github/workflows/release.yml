@@ -1,44 +1,84 @@
-name: Build & Release Electron App
+name: Release Time Tracker
 
+# Every push to main builds the app and publishes a new GitHub Release.
+# Installed apps find that release and show the "Update available" notice.
+#
+# Version = major.minor from package.json + this workflow's run number,
+# e.g. 1.1.27, so nobody has to bump the version by hand.
 on:
-  release:
-    types: [created]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  build:
-    strategy:
-      matrix:
-        os: [macos-latest, windows-latest]
-
-    runs-on: ${{ matrix.os }}
-
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Install dependencies
-        run: npm install
+      - run: npm ci
 
-      - name: Build Electron App
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set version
+        id: version
         run: |
-          echo "Running on $RUNNER_OS"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            npm run dist:win
-          else
-            npm run dist:mac
-          fi
+          BASE=$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')")
+          VERSION="$BASE.${{ github.run_number }}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Upload files to GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Build installer
+        run: npm run dist:win
+
+      # The release only becomes visible once every file has been uploaded
+      - name: Publish release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            "release/Time-Tracker-Setup-$VERSION.exe" \
+            "release/Time-Tracker-Setup-$VERSION.exe.blockmap" \
+            release/latest.yml \
+            --target "$GITHUB_SHA" --title "Time Tracker $VERSION" \
+            --generate-notes --latest
+
+  mac:
+    needs: windows
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          files: release/**
+          node-version: 22
+
+      - run: npm ci
+
+      - name: Build and add to release
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm run dist:mac:arm64
+          gh release upload "v$VERSION" release/*.dmg release/*.zip release/latest-mac.yml --clobber

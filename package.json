@@ -2,7 +2,7 @@
   "name": "time-tracker",
   "productName": "Time Tracker",
   "private": true,
-  "version": "1.0.9",
+  "version": "1.1.0",
   "description": "Employee Time Tracking Desktop App",
   "author": "XYZ Studio",
   "type": "module",
@@ -12,9 +12,9 @@
     "start": "concurrently \"vite\" \"wait-on http://localhost:5178 && electron electron/main.cjs\"",
     "build": "vite build",
     "build:web": "vite build",
-    "electron:build": "npm run build && electron-builder --win msi --x64",
+    "electron:build": "npm run dist:win",
     "dist": "npm run build:web && electron-builder",
-    "dist:win": "npm run build:web && electron-builder --win",
+    "dist:win": "npm run build:web && electron-builder --win nsis --x64 --publish never",
     "dist:mac": "npm run build:web && electron-builder --mac --publish never",
     "dist:mac:arm64": "npm run build:web && electron-builder --mac dmg zip --arm64 --publish never",
     "dist:mac:x64": "npm run build:web && electron-builder --mac dmg zip --x64 --publish never",
@@ -61,14 +61,14 @@
         "releaseType": "release"
       }
     ],
-    "msi": {
+    "nsis": {
       "oneClick": true,
       "perMachine": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "runAfterFinish": true,
       "shortcutName": "Time Tracker",
-      "upgradeCode": "429b53f7-20bd-4750-8c95-13f6d104c4eb"
+      "artifactName": "Time-Tracker-Setup-${version}.${ext}"
     },
     "files": [
       "dist/**",
@@ -80,7 +80,7 @@
       "icon": "assets/icons/icon.ico",
       "target": [
         {
-          "target": "msi",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -106,7 +106,7 @@
       ],
       "icon": "assets/icons/icon.icns",
       "category": "public.app-category.productivity",
-      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "artifactName": "Time-Tracker-${version}-${arch}.${ext}",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",

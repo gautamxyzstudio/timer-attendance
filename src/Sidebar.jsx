@@ -35,12 +35,17 @@ export default function Sidebar({
           break;
 
         case "downloaded":
-          setUpdateStatus("Installing update & restarting...");
+          setUpdateStatus(`Update v${data} is ready. Restart to install`);
+          setUpdateReady(true);
+          break;
+
+        case "manual":
+          setUpdateStatus(`Update v${data} is available to download`);
           setUpdateReady(true);
           break;
 
         case "uptodate":
-          setUpdateStatus("You are on latest version");
+          setUpdateStatus(`You are on latest version${data ? ` (v${data})` : ""}`);
           break;
 
         case "error":
@@ -176,7 +181,7 @@ export default function Sidebar({
             <Settings size={20} />
 
             {/* BLUE DOT when update found */}
-            {updateStatus.includes("found") && (
+            {(updateReady || updateStatus.includes("found")) && (
               <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-blue-500 rounded-full animate-pulse" />
             )}
           </button>

@@ -66,6 +66,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
 
 
+  getUpdateReady: () =>
+    ipcRenderer.invoke("get-update-ready"),
+
   checkForUpdates: () =>
     ipcRenderer.send("check-for-updates"),
 

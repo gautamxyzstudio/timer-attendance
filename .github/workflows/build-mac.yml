@@ -2,10 +2,8 @@
 name: Build Time Tracker for macOS
 
 on:
+  # pushes to main are built and released by release.yml
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 jobs:
   build-mac:

@@ -6,6 +6,7 @@ const {
   screen,
   desktopCapturer,
   systemPreferences,
+  shell,
 } = require("electron");
 
 const path = require("path");
@@ -26,8 +27,20 @@ autoUpdater.setFeedURL({
 
 autoUpdater.allowPrerelease = false;
 autoUpdater.allowDowngrade = false;
-autoUpdater.autoDownload = false;
-autoUpdater.autoInstallOnAppQuit = true;
+
+// macOS only installs updates for apps signed with an Apple Developer ID.
+// Ours is not signed, so Mac users get a notice with a download link instead.
+const CAN_AUTO_INSTALL = process.platform !== "darwin";
+autoUpdater.autoDownload = CAN_AUTO_INSTALL;
+autoUpdater.autoInstallOnAppQuit = CAN_AUTO_INSTALL;
+
+const RELEASES_URL =
+  "https://github.com/gautamxyzstudio/timer-attendance/releases/latest";
+const UPDATE_FIRST_CHECK = 5_000; // after the app opens
+const UPDATE_CHECK_EVERY = 30 * 60_000; // 30 min
+
+let UPDATE_READY = null; // { status, data } once an update can be installed
+let UPDATE_INSTALLING = false;
 
 function sendToRenderer(channel, data) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -55,9 +68,6 @@ app.disableHardwareAcceleration();
 const isDev = !app.isPackaged;
 
 /* ================= STATE ================= */
-autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = true;
-
 let mainWindow = null;
 let popupWindow = null;
 let idleCounterWindow = null;
@@ -438,21 +448,63 @@ ipcMain.on("check-for-updates", () => {
     console.log("Dev mode — updater skipped");
 
     // send fake success so UI resets
-    sendUpdaterStatus("uptodate", "Development mode");
+    sendUpdaterStatus("uptodate", app.getVersion());
     return;
   }
 
   console.log("Manual update check triggered");
-  autoUpdater.checkForUpdates();
+  checkForUpdates();
 });
+
+function checkForUpdates() {
+  // already downloaded → just show the notice again
+  if (UPDATE_READY) {
+    sendUpdaterStatus(UPDATE_READY.status, UPDATE_READY.data);
+    return;
+  }
+  // failures are reported through the "error" event below
+  autoUpdater.checkForUpdates().catch(() => {});
+}
+
+function startUpdateChecks() {
+  if (isDev) return;
+  setTimeout(checkForUpdates, UPDATE_FIRST_CHECK);
+  setInterval(() => {
+    if (!UPDATE_READY) checkForUpdates();
+  }, UPDATE_CHECK_EVERY);
+}
+
+ipcMain.handle("get-update-ready", () => UPDATE_READY);
 
 ipcMain.on("download-update", () => {
   autoUpdater.downloadUpdate();
 });
 
 ipcMain.on("install-update", () => {
-  if (isDev) return;
-  autoUpdater.quitAndInstall();
+  if (isDev || !UPDATE_READY || UPDATE_INSTALLING) return;
+
+  if (!CAN_AUTO_INSTALL) {
+    shell.openExternal(RELEASES_URL);
+    return;
+  }
+
+  UPDATE_INSTALLING = true;
+
+  // Stop a running timer first and give it time to save to the server
+  const wasRunning = TASK_RUNNING;
+  if (wasRunning) {
+    TASK_RUNNING = false;
+    sendToRenderer("force-stop-tasks");
+  }
+
+  setTimeout(
+    () => {
+      UPDATE_INSTALLING = false;
+      TASK_RUNNING = false;
+      autoUpdater.quitAndInstall(true, true); // silent, then reopen the app
+    },
+    wasRunning ? 2500 : 0,
+  );
 });
 
 /* ================= AUTO UPDATER EVENTS ================= */
@@ -464,12 +516,17 @@ autoUpdater.on("checking-for-update", () => {
 
 autoUpdater.on("update-available", (info) => {
   console.log("update available:", info.version);
+  if (!CAN_AUTO_INSTALL) {
+    UPDATE_READY = { status: "manual", data: info.version };
+    sendUpdaterStatus("manual", info.version);
+    return;
+  }
   sendUpdaterStatus("available", info.version);
 });
 
 autoUpdater.on("update-not-available", () => {
   console.log("no update");
-  sendUpdaterStatus("uptodate");
+  sendUpdaterStatus("uptodate", app.getVersion());
 });
 
 autoUpdater.on("download-progress", (progress) => {
@@ -477,9 +534,10 @@ autoUpdater.on("download-progress", (progress) => {
   sendUpdaterStatus("downloading", Math.round(progress.percent));
 });
 
-autoUpdater.on("update-downloaded", () => {
+autoUpdater.on("update-downloaded", (info) => {
   console.log("update downloaded");
-  sendUpdaterStatus("downloaded");
+  UPDATE_READY = { status: "downloaded", data: info.version };
+  sendUpdaterStatus("downloaded", info.version);
 });
 
 autoUpdater.on("error", (err) => {
@@ -491,6 +549,7 @@ autoUpdater.on("error", (err) => {
 
 app.whenReady().then(() => {
   createMainWindow();
+  startUpdateChecks();
 
   // 📸 macOS: ask camera permission once (screen permission is asked by the OS on first capture)
   if (process.platform === "darwin") {
