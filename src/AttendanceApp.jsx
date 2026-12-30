@@ -204,6 +204,12 @@ const isLunchBreak = () => {
   return hour >= 14 && hour < 15;
 };
 
+// breaks can start any time from 9:00 AM IST
+const canTakeBreak = () =>
+  new Date(
+    new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" })
+  ).getHours() >= 9;
+
 const normalizeWorkLogItem = (item) => {
   const taskObj = item.task || {};
   const taskItem = item.task_item || {};
@@ -303,6 +309,11 @@ export default function AttendanceApp({ onLogout }) {
   const workLogsRef = useRef([]);
   const isResumingRef = useRef(false);
   const isForceStoppingRef = useRef(false);
+  const isBreakBusyRef = useRef(false);
+  const wasPausedRef = useRef(false);
+  const startBreakRef = useRef(null);
+  const resumeRef = useRef(null);
+  const [breakBusy, setBreakBusy] = useState(false);
 
   // Fetch full user profile (including photo and name) from /user/:id on mount
   useEffect(() => {
@@ -521,7 +532,11 @@ export default function AttendanceApp({ onLogout }) {
           else console.error(`🔴 Live sync failed (${tabs[i]})`, r.reason);
         });
 
-        const metaSource = fresh[activeTab] || fresh["in-progress"];
+        // an empty tab says nothing about attendance, so use one that has tasks
+        const metaSource = [
+          fresh[activeTab],
+          ...Object.values(fresh),
+        ].find((list) => list?.length);
         if (metaSource) syncMetaFromLogs(metaSource);
 
         const inProgress = fresh["in-progress"];
@@ -782,7 +797,110 @@ export default function AttendanceApp({ onLogout }) {
     };
   }, []);
 
-  /* ===== RESUME TASKS FROM ELECTRON ===== */
+  /* ===== BREAK =====
+   * Idle, "Not Working", locked screen or the Break button → attendance is
+   * paused in the portal. The backend stops the running timer in the same call
+   * and refuses to start a timer until the person presses Join.
+   */
+  const startBreak = async (automatic) => {
+    if (isBreakBusyRef.current) return;
+    isBreakBusyRef.current = true;
+    setBreakBusy(true);
+    pendingRunningTaskRef.current = "STOPPED"; // background sync waits
+    const running = runningTaskRef.current;
+
+    setRunningTaskState(null);
+    window.electronAPI?.setTaskRunning(false);
+    setAttendanceState((s) => ({
+      ...s,
+      isCheckedIn: false,
+      isAttendancePaused: true,
+    }));
+
+    let error = null;
+    for (;;) {
+      try {
+        await api.post("/daily-attendance/break");
+        error = null;
+        break;
+      } catch (err) {
+        error = err;
+        const refused =
+          err.response && err.response.status >= 400 && err.response.status < 500;
+        // no internet (sleep, locked screen) → keep trying so the break isn't lost
+        if (refused || !automatic) break;
+        await new Promise((r) => setTimeout(r, 10_000));
+      }
+    }
+
+    if (error) {
+      console.error("❌ Break failed", error);
+      if (automatic && running?.id) {
+        // break refused (e.g. before 9 AM): at least stop the timer
+        await api
+          .post("/work-logs/stop-timer", { workLogId: running.id })
+          .catch((err) => console.error("❌ Backend stop failed (break)", err));
+      }
+      // the next sync restores the real state
+      setAttendanceState((s) => ({
+        ...s,
+        isCheckedIn: true,
+        isAttendancePaused: false,
+      }));
+      if (!automatic) {
+        setRunningTaskState(running);
+        window.electronAPI?.setTaskRunning(Boolean(running));
+        alert(
+          error.response?.data?.error?.message ||
+            "The break couldn't be saved. Please try again."
+        );
+      }
+    }
+
+    pendingRunningTaskRef.current = null;
+    isBreakBusyRef.current = false;
+    setBreakBusy(false);
+  };
+  startBreakRef.current = startBreak;
+
+  useEffect(() => {
+    if (!window.electronAPI?.onGoOnBreak) return;
+    window.electronAPI.onGoOnBreak(() => startBreakRef.current?.(true));
+    return () => window.electronAPI.removeGoOnBreak?.();
+  }, []);
+
+  // joined here or in the portal → close the "You're on a break" popup
+  useEffect(() => {
+    if (wasPausedRef.current && !isAttendancePaused) {
+      window.electronAPI?.breakEnded?.();
+    }
+    wasPausedRef.current = isAttendancePaused;
+  }, [isAttendancePaused]);
+
+  /** End the break in the portal. Returns false when the person can't join yet. */
+  const joinWork = async () => {
+    if (isBreakBusyRef.current) {
+      alert("Your break is still being saved. Please try again in a few seconds.");
+      return false;
+    }
+    try {
+      await api.post("/daily-attendance/check-in", {});
+    } catch (err) {
+      const message = err.response?.data?.error?.message;
+      if (message !== "Already checked in") {
+        alert(message || "Couldn't join. Check your internet and try again.");
+        return false;
+      }
+    }
+    setAttendanceState((s) => ({
+      ...s,
+      isCheckedIn: true,
+      isAttendancePaused: false,
+    }));
+    return true;
+  };
+
+  /* ===== JOIN: END THE BREAK, THEN RESUME THE LAST TASK ===== */
   useEffect(() => {
     if (!window.electronAPI?.onResumeTasks) return;
 
@@ -792,7 +910,14 @@ export default function AttendanceApp({ onLogout }) {
         return;
       }
       isResumingRef.current = true;
-      console.log("▶️ Electron requested RESUME TASK");
+      console.log("▶️ JOIN requested");
+      setBreakBusy(true);
+      const joined = await joinWork();
+      setBreakBusy(false);
+      if (!joined) {
+        isResumingRef.current = false;
+        return;
+      }
 
       const targetId = lastRunningTaskRef.current;
       const currentLogs = workLogsRef.current || [];
@@ -861,18 +986,20 @@ export default function AttendanceApp({ onLogout }) {
           }));
           syncMetaFromLogs(normalized);
         }
+        window.electronAPI?.setTaskRunning(true);
       } catch (err) {
         console.error("❌ Resume failed", err);
+        setRunningTaskState(null);
+        window.electronAPI?.setTaskRunning(false);
       } finally {
         if (pendingRunningTaskRef.current === targetId) {
           pendingRunningTaskRef.current = null;
         }
         isResumingRef.current = false;
       }
-
-      window.electronAPI?.setTaskRunning(true);
     };
 
+    resumeRef.current = handleResume;
     window.electronAPI.onResumeTasks(handleResume);
 
     return () => {
@@ -962,7 +1089,7 @@ export default function AttendanceApp({ onLogout }) {
     }
 
     if (isAttendancePaused) {
-      alert("Attendance paused. Please check in again to resume tasks.");
+      alert("You're on a break. Press Join to start tasks.");
       return;
     }
 
@@ -1227,7 +1354,7 @@ export default function AttendanceApp({ onLogout }) {
               <div className="text-sm">
                 {runningTask?.title ||
                   runningTask?.task_title ||
-                  "No task running"}
+                  (isAttendancePaused ? "On break" : "No task running")}
               </div>
             </div>
 
@@ -1291,11 +1418,42 @@ export default function AttendanceApp({ onLogout }) {
               </div>
             </div>
 
-            <div className="text-[13px]">
-              Worked Today:{" "}
-              <span className="font-semibold">
-                {formatHMS(totalTodaySeconds)}
-              </span>
+            <div className="flex items-center gap-4">
+              <div className="text-[13px]">
+                Worked Today:{" "}
+                <span className="font-semibold">
+                  {formatHMS(totalTodaySeconds)}
+                </span>
+              </div>
+
+              {!isManagement && isCheckedIn && !isCheckedOut && (
+                <button
+                  onClick={() =>
+                    isAttendancePaused
+                      ? resumeRef.current?.()
+                      : startBreakRef.current?.(false)
+                  }
+                  disabled={
+                    breakBusy || (isAttendancePaused ? isLunchBreak() : !canTakeBreak())
+                  }
+                  title={
+                    isAttendancePaused
+                      ? isLunchBreak()
+                        ? "You can join after 3 PM"
+                        : "End your break and continue"
+                      : canTakeBreak()
+                      ? "Stop the timer and take a break"
+                      : "Breaks can start from 9 AM"
+                  }
+                  className={`px-4 h-8 rounded-lg text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+                    isAttendancePaused
+                      ? "bg-[#FF7300] text-white hover:bg-[#e06600]"
+                      : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                  }`}
+                >
+                  {isAttendancePaused ? "Join" : "Break"}
+                </button>
+              )}
             </div>
           </div>
 

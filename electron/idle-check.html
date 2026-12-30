@@ -24,10 +24,10 @@
     <!-- TEXT -->
     <div>
       <h3 class="text-base font-semibold text-gray-900">
-        Hi. It seems kind of quiet, are you still working?
+        You're on a break
       </h3>
       <p class="text-xs text-gray-500 mt-1">
-        Clicking or typing anywhere means you’re working
+        The tracker is stopped. Press Join when you're back.
       </p>
     </div>
 
@@ -56,24 +56,28 @@
     <div class="flex gap-3">
       <button onclick="working()"
         class="flex-1 h-9 bg-orange-500 text-white rounded-xl text-sm font-medium hover:bg-orange-600">
-        Working
+        Join
       </button>
 
       <button onclick="notWorking()"
         class="flex-1 h-9 bg-gray-100 text-gray-600 rounded-xl text-sm font-medium hover:bg-gray-200">
-        Not Working
+        Close
       </button>
     </div>
   </div>
 
   <script>
+    // counts from when the break started, also after sleep or a locked screen
+    const since = Number(new URLSearchParams(location.search).get("since")) || Date.now();
     let sec = 0;
     const el = document.getElementById("time");
 
-    const timer = setInterval(() => {
-      sec++;
+    const tick = () => {
+      sec = Math.max(0, Math.floor((Date.now() - since) / 1000));
       el.textContent = new Date(sec * 1000).toISOString().substr(11, 8);
-    }, 1000);
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
 
     let hasSent = false;
     function working() {

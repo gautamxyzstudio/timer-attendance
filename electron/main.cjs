@@ -77,7 +77,6 @@ let POPUP_OPEN = false;
 
 /* ================= IDLE CONFIG ================= */
 
-const IDLE_LIMIT = 300; // 5 min
 const RANDOM_IDLE_MIN = 120;
 const RANDOM_IDLE_MAX = 300;
 
@@ -88,6 +87,9 @@ let LAST_POPUP_AT = 0;
 let POPUP1_TIMER = null;
 let RANDOM_IDLE_TRIGGER = null;
 let LAST_IDLE = 0;
+
+let BREAK_SINCE = 0; // when the tracker last put the person on a break
+let LOCKED_ON_BREAK = false; // break started by a locked screen: show Join on unlock
 
 /* ================= ACTIVITY SNAPSHOTS ================= */
 // Every 2.5 min slot → one screenshot + webcam photo at a random moment
@@ -315,6 +317,26 @@ function getRandomIdleTime() {
   );
 }
 
+/* ================= BREAK ================= */
+
+// Not working → stop the timer and put the person on a break in the portal.
+// Nothing is tracked again until they press Join.
+function goOnBreak(reason) {
+  if (!TASK_RUNNING) return false;
+  console.log("☕ Break:", reason);
+  TASK_RUNNING = false;
+  BREAK_SINCE = Date.now();
+  mainWindow?.webContents?.send("go-on-break", reason);
+  return true;
+}
+
+// nobody answered popup 1
+function onIdleTimeout() {
+  const started = goOnBreak("idle");
+  closePopup1(false);
+  if (started) openIdleCounterPopup();
+}
+
 /* ================= POPUP 1 ================= */
 
 function openIdleCheckPopup() {
@@ -344,12 +366,7 @@ function openIdleCheckPopup() {
     popupWindow.show();
   });
 
-  POPUP1_TIMER = setTimeout(() => {
-    TASK_RUNNING = false;
-    mainWindow.webContents.send("force-stop-tasks");
-    closePopup1(false);
-    openIdleCounterPopup();
-  }, POPUP1_TIMEOUT);
+  POPUP1_TIMER = setTimeout(onIdleTimeout, POPUP1_TIMEOUT);
 
   popupWindow.on("closed", () => {
     clearTimeout(POPUP1_TIMER);
@@ -393,7 +410,9 @@ function openIdleCounterPopup() {
     },
   });
 
-  idleCounterWindow.loadFile(path.join(__dirname, "idle-check.html"));
+  idleCounterWindow.loadFile(path.join(__dirname, "idle-check.html"), {
+    query: { since: String(BREAK_SINCE || Date.now()) },
+  });
 
   idleCounterWindow.once("ready-to-show", () => {
     centerWindow(idleCounterWindow);
@@ -417,10 +436,14 @@ ipcMain.on("popup-response", (_, payload) => {
 
   if (type === "idle-check") {
     if (!popupWindow || popupWindow.isDestroyed()) return;
+    // the popup's own countdown can finish just before the timer above
+    if (action === "timeout") {
+      onIdleTimeout();
+      return;
+    }
     closePopup1();
-    if (action === "not-working") {
-      TASK_RUNNING = false;
-      mainWindow?.webContents?.send("force-stop-tasks");
+    if (action === "not-working" && goOnBreak("not-working")) {
+      openIdleCounterPopup();
     }
   }
 
@@ -433,10 +456,18 @@ ipcMain.on("popup-response", (_, payload) => {
     } catch {}
 
     if (action === "working") {
-      TASK_RUNNING = true;
+      // joins in the portal first; the timer only runs again if that worked
       mainWindow?.webContents?.send("resume-tasks");
     }
     LAST_POPUP_AT = Date.now();
+  }
+});
+
+// joined from the tracker window or the portal → the popup isn't needed any more
+ipcMain.on("break-ended", () => {
+  LOCKED_ON_BREAK = false;
+  if (idleCounterWindow && !idleCounterWindow.isDestroyed()) {
+    idleCounterWindow.destroy();
   }
 });
 
@@ -561,17 +592,17 @@ app.whenReady().then(() => {
   // 📸 random screenshot + webcam every 2.5 min (only while a task is running)
   startSnapshotSlot();
 
-  // 🔒 LOCK / LOGOUT → HARD STOP ONLY (NO POPUPS)
+  // 🔒 LOCK → break straight away, Join popup once the screen is unlocked
   powerMonitor.on("lock-screen", () => {
-    if (!TASK_RUNNING) return;
-    TASK_RUNNING = false;
-    mainWindow.webContents.send("force-stop-tasks");
+    if (!goOnBreak("locked")) return;
+    LOCKED_ON_BREAK = true;
+    closePopup1(false);
   });
 
-  powerMonitor.on("screen-locked", () => {
-    if (!TASK_RUNNING) return;
-    TASK_RUNNING = false;
-    mainWindow.webContents.send("force-stop-tasks");
+  powerMonitor.on("unlock-screen", () => {
+    if (!LOCKED_ON_BREAK) return;
+    LOCKED_ON_BREAK = false;
+    openIdleCounterPopup();
   });
 
   // 💤 SLEEP → Popup-1 → Popup-2
@@ -606,7 +637,6 @@ app.whenReady().then(() => {
     if (
       RANDOM_IDLE_TRIGGER &&
       idle >= RANDOM_IDLE_TRIGGER &&
-      idle <= IDLE_LIMIT &&
       TASK_RUNNING &&
       !POPUP_OPEN &&
       Date.now() - LAST_POPUP_AT > POPUP_COOLDOWN

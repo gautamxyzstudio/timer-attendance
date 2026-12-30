@@ -33,6 +33,19 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.removeAllListeners("force-stop-tasks");
   },
 
+  /* ================= BREAK ================= */
+  onGoOnBreak: (cb) => {
+    ipcRenderer.removeAllListeners("go-on-break");
+    ipcRenderer.on("go-on-break", (_event, ...args) => cb(...args));
+  },
+
+  removeGoOnBreak: () => {
+    ipcRenderer.removeAllListeners("go-on-break");
+  },
+
+  breakEnded: () =>
+    ipcRenderer.send("break-ended"),
+
   /* ================= RESUME TASK ================= */
   onResumeTasks: (cb) => {
     ipcRenderer.removeAllListeners("resume-tasks");
