@@ -195,13 +195,20 @@ const calculateTodayWorkedSeconds = (logsByTab, runningTask) => {
   return completedTodaySeconds + liveRunningSeconds;
 };
 
-const isLunchBreak = () => {
+/**
+ * Lunch (2–3 PM IST) stops timers that were started before 2 PM. Anyone can join
+ * again at any time, so a timer started during lunch keeps running.
+ */
+const isStoppedByLunch = (task) => {
   const now = new Date(
     new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" })
   );
   const hour = now.getHours();
   // lunch break: 2 PM – 3 PM (14:00 - 15:00 IST)
-  return hour >= 14 && hour < 15;
+  if (hour < 14 || hour >= 15 || !task) return false;
+  const lunchStart = Date.now() -
+    ((now.getMinutes() * 60 + now.getSeconds()) * 1000 + 999);
+  return !(new Date(task.last_started_at).getTime() >= lunchStart);
 };
 
 // breaks can start any time from 9:00 AM IST
@@ -432,7 +439,7 @@ export default function AttendanceApp({ onLogout }) {
 
         if (activeTab === "in-progress") {
           const running = normalizedLogs.find((t) => t.is_running);
-          if (running && !isLunchBreak()) {
+          if (running && !isStoppedByLunch(running)) {
             setRunningTaskState(running);
             window.electronAPI?.setTaskRunning(true);
           } else {
@@ -542,14 +549,14 @@ export default function AttendanceApp({ onLogout }) {
         const inProgress = fresh["in-progress"];
         if (inProgress) {
           const running = inProgress.find((t) => t.is_running);
-          if (running && !isLunchBreak()) {
+          if (running && !isStoppedByLunch(running)) {
             setRunningTaskState(running);
             window.electronAPI?.setTaskRunning(true);
           } else {
             setRunningTaskState(null);
             window.electronAPI?.setTaskRunning(false);
           }
-        } else if (isLunchBreak()) {
+        } else if (isStoppedByLunch(runningTaskRef.current)) {
           setRunningTaskState(null);
           window.electronAPI?.setTaskRunning(false);
         }
@@ -1017,9 +1024,7 @@ export default function AttendanceApp({ onLogout }) {
   /* ===== LUNCH BREAK TASK STOP (FRONTEND ONLY - BACKEND HANDLED BY CRON) ===== */
   useEffect(() => {
     const handleLunchBreak = async () => {
-      if (!isLunchBreak()) return;
-
-      if (runningTask) {
+      if (isStoppedByLunch(runningTask)) {
         console.log(
           "🥪 Lunch break active: stopping timer in frontend (backend stopped via cron)"
         );
@@ -1083,11 +1088,6 @@ export default function AttendanceApp({ onLogout }) {
   /* ===== ACTIONS ===== */
 
   const startTask = async (task) => {
-    if (isLunchBreak()) {
-      alert("Lunch break from 2–3 PM. Tasks cannot be started.");
-      return;
-    }
-
     if (isAttendancePaused) {
       alert("You're on a break. Press Join to start tasks.");
       return;
@@ -1434,13 +1434,11 @@ export default function AttendanceApp({ onLogout }) {
                       : startBreakRef.current?.(false)
                   }
                   disabled={
-                    breakBusy || (isAttendancePaused ? isLunchBreak() : !canTakeBreak())
+                    breakBusy || (!isAttendancePaused && !canTakeBreak())
                   }
                   title={
                     isAttendancePaused
-                      ? isLunchBreak()
-                        ? "You can join after 3 PM"
-                        : "End your break and continue"
+                      ? "End your break and continue"
                       : canTakeBreak()
                       ? "Stop the timer and take a break"
                       : "Breaks can start from 9 AM"
@@ -1659,11 +1657,9 @@ export default function AttendanceApp({ onLogout }) {
                               ) : (
                                 <button
                                   onClick={() => startTask(task)}
-                                  disabled={
-                                    isLunchBreak() || isAttendancePaused
-                                  }
+                                  disabled={isAttendancePaused}
                                   className={`w-6 h-6 text-gray-50 bg-[#797571] rounded-full flex items-center justify-center mx-auto ${
-                                    isLunchBreak() || isAttendancePaused
+                                    isAttendancePaused
                                       ? "opacity-40 cursor-not-allowed"
                                       : "hover:bg-[#FF7300] hover:scale-110 active:scale-95 transition-transform cursor-pointer"
                                   }`}
